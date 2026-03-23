@@ -1,0 +1,9 @@
+# Secrets
+.env
+
+# Large data files
+*.csv
+
+# Logs and runtime state
+*.log
+*.checkpoint

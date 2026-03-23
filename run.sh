@@ -1,6 +1,6 @@
 #!/bin/bash
 while true; do
-    python fetch_ncbi_metadata.py
+    python3 fetch_ncbi_metadata.py --input family-representatives-ncbi.csv --output family-representatives-metadata.csv
     EXIT_CODE=$?
     if [ $EXIT_CODE -eq 0 ]; then
         echo "Completed successfully"

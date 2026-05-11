@@ -7,3 +7,7 @@
 # Logs and runtime state
 *.log
 *.checkpoint
+
+# large data: lives in s3://petadex/
+*.fa
+xml_dump/

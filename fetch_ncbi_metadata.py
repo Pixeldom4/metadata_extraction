@@ -5,12 +5,18 @@ fetch_ncbi_metadata.py
 Batch-fetches GenBank protein metadata for accessions in ncbi.csv via Entrez efetch.
 Writes results to ncbi_metadata.csv with checkpoint support for resumable runs.
 
+Also archives each batch's raw efetch XML response to xml_dump/batch_NNNNNNN.xml.gz
+(numbered by absolute starting row index), so future field additions can reparse
+from local files without re-hitting NCBI. Estimate: ~20-50 GB compressed for 2.7M
+records. Pass --xml-dump-dir "" to disable.
+
 Fields extracted per accession:
   protein_id, genbank_accession_id, definition, organism, taxonomy,
   journal, collection_date, country
 
 Usage:
-  python fetch_ncbi_metadata.py [--input ncbi.csv] [--output ncbi_metadata.csv] [--batch-size 500]
+  python fetch_ncbi_metadata.py [--input ncbi.csv] [--output ncbi_metadata.csv]
+                                [--batch-size 500] [--xml-dump-dir xml_dump]
 
 Rate limit: 10 req/s with API key → ~9 min theoretical for 2.7M rows (5,400 batches).
 Realistically 1-2 hours with network latency and retries.
@@ -18,6 +24,7 @@ Realistically 1-2 hours with network latency and retries.
 
 import argparse
 import csv
+import gzip
 import logging
 import os
 import random
@@ -124,12 +131,31 @@ def parse_response(xml_bytes: bytes) -> list[dict]:
 
 
 # ── Entrez fetch ──────────────────────────────────────────────────────────────
+def write_xml_dump(xml_path: Path, xml_bytes: bytes) -> None:
+    """Atomically write raw efetch XML to a gzipped file. Logs (does not raise) on failure."""
+    tmp_path = xml_path.with_suffix(xml_path.suffix + ".tmp")
+    try:
+        with gzip.open(tmp_path, "wb") as f:
+            f.write(xml_bytes)
+        os.replace(tmp_path, xml_path)
+    except OSError as e:
+        log.warning(f"Failed to write XML dump to {xml_path}: {e}")
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def efetch_batch(
     accessions: list[str],
     api_key: str,
     session: requests.Session,
+    xml_path: Path | None = None,
 ) -> list[dict]:
-    """POST one batch to efetch; retries with exponential backoff on failure."""
+    """POST one batch to efetch; retries with exponential backoff on failure.
+
+    If xml_path is provided, archives the raw XML response (gzipped) on first success
+    so future re-parses can read from disk instead of re-fetching."""
     params = {
         "db":      "protein",
         "rettype": "gb",
@@ -142,6 +168,8 @@ def efetch_batch(
         try:
             resp = session.post(EFETCH_URL, params=params, data=data, timeout=60)
             if resp.status_code == 200:
+                if xml_path is not None:
+                    write_xml_dump(xml_path, resp.content)
                 return parse_response(resp.content)
             elif resp.status_code == 429 or resp.status_code >= 500:
                 # Rate-limited or server error — back off and retry
@@ -202,6 +230,8 @@ def main():
     parser.add_argument("--input",      default=str(SCRIPT_DIR / "ncbi.csv"))
     parser.add_argument("--output",     default=str(SCRIPT_DIR / "ncbi_metadata.csv"))
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--xml-dump-dir", default=str(SCRIPT_DIR / "xml_dump"),
+                        help='Directory to write gzipped raw XML per batch (pass "" to disable)')
     parser.add_argument("--reset",      action="store_true",
                         help="Ignore checkpoint and start from the beginning")
     args = parser.parse_args()
@@ -210,6 +240,10 @@ def main():
     output_path     = Path(args.output)
     checkpoint_path = output_path.with_suffix(".checkpoint")
     batch_size      = args.batch_size
+    xml_dump_dir    = Path(args.xml_dump_dir) if args.xml_dump_dir else None
+    if xml_dump_dir is not None:
+        xml_dump_dir.mkdir(parents=True, exist_ok=True)
+        log.info(f"Archiving raw XML to {xml_dump_dir}/batch_NNNNNNN.xml.gz")
 
     # ── load input ────────────────────────────────────────────────────────────
     log.info(f"Reading accessions from {input_path}")
@@ -258,8 +292,12 @@ def main():
         if elapsed < target:
             time.sleep(target - elapsed)
 
+        # Filename keyed on absolute starting row so names stay stable across resumes
+        abs_start = start_row + batch_start
+        xml_path = xml_dump_dir / f"batch_{abs_start:07d}.xml.gz" if xml_dump_dir else None
+
         t_last_request = time.monotonic()
-        results = efetch_batch(accessions, api_key, session)
+        results = efetch_batch(accessions, api_key, session, xml_path=xml_path)
 
         # ── write results ─────────────────────────────────────────────────────
         # Index by versioned accession id for O(1) lookup

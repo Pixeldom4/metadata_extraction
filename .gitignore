@@ -3,7 +3,12 @@
 
 # Large data files
 *.csv
+*.fa
 
 # Logs and runtime state
 *.log
 *.checkpoint
+run.out
+
+# Archived raw efetch XML (~3.4 GB)
+xml_dump/

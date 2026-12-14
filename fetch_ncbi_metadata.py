@@ -40,7 +40,7 @@ from dotenv import load_dotenv
 SCRIPT_DIR       = Path(__file__).parent
 EFETCH_URL       = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 BATCH_SIZE       = 500
-RATE_LIMIT       = 6        # req/s — reduced from 10 to avoid NCBI soft-throttling
+RATE_LIMIT       = 3        # req/s — unauthenticated NCBI limit
 MIN_INTERVAL     = 1.0 / RATE_LIMIT
 JITTER_MAX       = 0.1      # seconds of random jitter added per request
 MAX_RETRIES      = 10
@@ -156,17 +156,18 @@ def efetch_batch(
 
     If xml_path is provided, archives the raw XML response (gzipped) on first success
     so future re-parses can read from disk instead of re-fetching."""
-    params = {
-        "db":      "protein",
-        "rettype": "gb",
-        "retmode": "xml",
-        "api_key": api_key,
-    }
-    data = {"id": ",".join(accessions)}
+    params = {"db": "protein", "rettype": "gb", "retmode": "xml"}
+    if api_key:
+        params["api_key"] = api_key
+    # Raw string avoids requests URL-encoding commas as %2C, which NCBI rejects
+    data = "id=" + ",".join(accessions)
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            resp = session.post(EFETCH_URL, params=params, data=data, timeout=60)
+            resp = session.post(
+                EFETCH_URL, params=params, data=data, timeout=60,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
             if resp.status_code == 200:
                 if xml_path is not None:
                     write_xml_dump(xml_path, resp.content)
@@ -223,8 +224,9 @@ def main():
     load_dotenv(SCRIPT_DIR / ".env")
     api_key = os.environ.get("ENTREZ_API_KEY", "")
     if not api_key:
-        log.error("ENTREZ_API_KEY not set in environment or .env")
-        sys.exit(1)
+        log.warning("ENTREZ_API_KEY not set — running without key (max 3 req/s)")
+    else:
+        log.info("ENTREZ_API_KEY loaded")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input",      default=str(SCRIPT_DIR / "ncbi.csv"))
